@@ -19,9 +19,10 @@ export function useBulkUpload(bulkUploadId: number | string){
     }
 
     const filesMutation = useMutation({
-        mutationFn: ({command, bulkUploadId, files}: {command: 'repeatFiles', bulkUploadId: number, files?: Partial<IBulkUploadFile>[]})=>{
+        mutationFn: ({command, bulkUploadId, files}: {command: 'repeatFiles' | 'uploadProposed', bulkUploadId: number, files?: Partial<IBulkUploadFile>[]})=>{
             switch(command){
                 case 'repeatFiles': return SimplePost(`/api/bulkUploads/${bulkUploadId}/bulkUploadFiles`, files);
+                case 'uploadProposed': return SimplePost(`/api/bulkUploads/${bulkUploadId}/bulkUploadFiles/proposed`);
             }
         },
         onSuccess: refresh
