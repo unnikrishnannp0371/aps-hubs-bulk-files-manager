@@ -152,7 +152,6 @@ public class BulkUploadController : ControllerBase
             await DataContext.SaveChangesAsync();
 
             BackgroundJob.Enqueue<HangfireJobs>(x => x.BuildAutodeskMirror(bulkUploadId, autodeskMirror.Id));
-            BackgroundJob.Enqueue<HangfireJobs>(x => x.KillOnceFinished(bulkUploadId));
         }
 
         return Created("api/bulkUploads", bulkUploads);
@@ -162,9 +161,40 @@ public class BulkUploadController : ControllerBase
     [Route("api/bulkUploads/{bulkUploadId}/bulkUploadFiles")]
     public async Task<ActionResult> Post(int bulkUploadId, [FromBody] List<BulkUploadFile> bulkUploadFiles)
     {
-        foreach (var file in bulkUploadFiles)
+        var bulkUpload = await DataContext.BulkUploads.FirstOrDefaultAsync(x => x.Id == bulkUploadId);
+
+        if (bulkUpload == null) return NotFound();
+
+        var fileIds = bulkUploadFiles.Select(x => x.Id).ToList();
+        var files = await DataContext.BulkUploadFiles
+            .Where(x => x.BulkUploadId == bulkUploadId && fileIds.Contains(x.Id))
+            .ToListAsync();
+
+        if (files.Count == 0) return NotFound();
+
+        // First real upload from a dry run: time the upload, not the dry run.
+        if (!bulkUpload.UploadStarted)
         {
-            BackgroundJob.Enqueue<HangfireJobs>(x => x.CreateMissingFolder(file.BulkUploadId, file.Id));
+            bulkUpload.StartTime = DateTime.Now;
+            bulkUpload.AddLogs(BulkUpload.DryRunUploadLog);
+        }
+
+        bulkUpload.EndTime = null;
+
+        foreach (var file in files)
+        {
+            file.Status = JobFileStatus.Pending;
+            file.LastModified = DateTime.Now;
+        }
+
+        await DataContext.SaveChangesAsync();
+
+        foreach (var file in files)
+        {
+            if (string.IsNullOrWhiteSpace(file.FolderUrn))
+                BackgroundJob.Enqueue<HangfireJobs>(x => x.CreateMissingFolder(bulkUploadId, file.Id));
+            else
+                BackgroundJob.Enqueue<HangfireJobs>(x => x.ProcessFile(bulkUploadId, file.Id));
         }
 
         return Ok();

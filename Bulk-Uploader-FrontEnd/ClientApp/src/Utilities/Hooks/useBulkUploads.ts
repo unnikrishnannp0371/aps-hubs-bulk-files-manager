@@ -13,6 +13,7 @@ export interface IBulkUpload {
     useModifyPathScript: boolean;
     startTime?: Date;
     endTime?: Date;
+    uploadStarted?: boolean;
     status?: string;
     logs?: string;
     proposedFileCount?: number;

@@ -39,7 +39,13 @@ export const BulkUploadSingleStatus = () => {
                 command: 'repeatFiles',
                 bulkUploadId: bulkUpload.id,
                 files
-            }, {onSuccess: () => refreshStatus()})
+            }, {
+                onSuccess: () => {
+                    setSelected([]);
+                    refreshStatus();
+                },
+                onError: () => window.alert("Could not retry the selected files")
+            })
         }
     }
 

@@ -51,6 +51,12 @@ namespace ApsSettings.Data.Models
         public List<BulkUploadFile> Files { get; set; } = new List<BulkUploadFile>();
         public List<BulkUploadAutodeskMirror> AutodeskMirrors { get; set; } = new List<BulkUploadAutodeskMirror>();
 
+        public const string DryRunUploadLog = "Started uploading files from dry run";
+
+        /// <summary>False only for a dry run that has not had any files uploaded yet.</summary>
+        [NotMapped]
+        public bool UploadStarted => Status != BulkUploadStatus.Preview || Logs.Contains(DryRunUploadLog);
+
         [NotMapped] public long ProposedFileCount { get; set; }
         [NotMapped] public long DoNotUploadFileCount { get; set; }
         [NotMapped] public long PendingFileCount { get; set; }

@@ -15,7 +15,8 @@ Desktop tool for bulk-uploading local folder trees into Autodesk Construction Cl
 - Dry run no longer creates folders or uploads files (not yet verified end to end)
 - The local folder crawl now starts once per upload; it could previously start more than once and create duplicate rows
 - Rate-limit (429) waits now honour the Retry-After seconds; the 503 slow-down wait now actually waits
-- Fixed a busy-wait in the completion job that kept a CPU core busy during uploads
+- Upload end time is set when the upload's last file finishes, replacing the old completion job that watched the whole app
+- Files selected from a dry run can be uploaded; the start and end times then show the upload, not the dry run
 - Removed the unused AutoMapper dependency (known security advisories)
 
 ## Known limitations

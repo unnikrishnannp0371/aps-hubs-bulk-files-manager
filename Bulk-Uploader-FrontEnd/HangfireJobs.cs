@@ -194,6 +194,7 @@ public class HangfireJobs
                 "Local folder does not exist. Bulk upload ID: {BulkUploadId}, path: {FolderPath}",
                 bulkUploadId,
                 folderPath);
+            await SetEndTimeIfFinished(bulkUploadId);
             return;
         }
 
@@ -216,14 +217,15 @@ public class HangfireJobs
         var bulkUploadFiles = allFiles
             .Select(filePath =>
             {
-                // Store the folder path relative to the selected upload root.
-                // A file directly inside the root has an empty relative folder path.
+                // Store the folder path relative to the selected upload root, with a
+                // leading backslash ("\\" for the root itself) to match the mirror paths.
                 var relativeFilePath = Path.GetRelativePath(
                     bulkUpload.LocalPath,
                     filePath);
 
-                var relativeFolderPath =
-                    Path.GetDirectoryName(relativeFilePath) ?? string.Empty;
+                var relativeFolderPath = Path.Combine(
+                    "\\",
+                    Path.GetDirectoryName(relativeFilePath) ?? string.Empty);
 
                 return BulkUploadFile.CreateFile(
                     bulkUpload,
@@ -258,6 +260,9 @@ public class HangfireJobs
                     x => x.ProcessFile(file.BulkUploadId, file.Id));
             }
         }
+
+        // Covers dry runs and folders where nothing needs to be uploaded.
+        await SetEndTimeIfFinished(bulkUploadId);
     }
 
     private List<string> GetAllDirectories(string relativePath)
@@ -266,8 +271,9 @@ public class HangfireJobs
             .Split('\\', StringSplitOptions.RemoveEmptyEntries)
             .ToList();
 
-        var directories = new List<string>();
-        var currentFolder = string.Empty;
+        // Mirror paths are rooted at "\\", so the root is always the first parent.
+        var currentFolder = "\\";
+        var directories = new List<string> { currentFolder };
 
         foreach (var path in splitPaths)
         {
@@ -316,6 +322,7 @@ public class HangfireJobs
                     $"Could not find an existing parent folder for: {path}");
                 bulkUploadFile.Status = JobFileStatus.Failed;
                 await _context.SaveChangesAsync();
+                await SetEndTimeIfFinished(bulkUploadId);
                 return;
             }
 
@@ -345,9 +352,15 @@ public class HangfireJobs
 
                 lastMirror = newMirrorFolder;
             }
-            catch (FlurlHttpException ex)
+            catch (Exception ex)
             {
-                if (ex.StatusCode == 409)
+                // Without this the file would stay Pending and the upload would never end.
+                await UpdateFileStatus(
+                    bulkUploadFileId,
+                    JobFileStatus.Failed,
+                    $"Could not create folder {path}: {ex.Message}");
+
+                if (ex is FlurlHttpException { StatusCode: 409 })
                 {
                     // Refresh the mirror after a conflict, then retry this job.
                     await RetrieveNewMirrorFolders(bulkUploadId, lastMirror.Id);
@@ -371,6 +384,7 @@ public class HangfireJobs
             bulkUploadFile.AddLogs("Added folder URN");
             bulkUploadFile.FolderUrn = lastMirror.FolderUrn;
             bulkUploadFile.FolderUrl = lastMirror.FolderUrl;
+            bulkUploadFile.Status = JobFileStatus.Pending;
         }
 
         await _context.SaveChangesAsync();
@@ -381,6 +395,10 @@ public class HangfireJobs
                 x => x.ProcessFile(
                     bulkUploadFile.BulkUploadId,
                     bulkUploadFile.Id));
+        }
+        else
+        {
+            await SetEndTimeIfFinished(bulkUploadId);
         }
     }
 
@@ -479,6 +497,9 @@ public class HangfireJobs
 
         try
         {
+            bulkUploadFile.AddLogs("Upload started");
+            await _context.SaveChangesAsync();
+
             var storageLocation = await APSHelpers.CreateStorageLocation(
                 bulkUpload.ProjectId,
                 bulkUploadFile.TargetFileName,
@@ -729,7 +750,8 @@ public class HangfireJobs
 
             await UpdateFileStatus(
                 bulkUploadFileId,
-                JobFileStatus.Success);
+                JobFileStatus.Success,
+                "Upload finished");
         }
         catch (Exception ex)
         {
@@ -751,27 +773,24 @@ public class HangfireJobs
         }
     }
 
-    [Queue("kill-finished")]
-    public async Task KillOnceFinished(int dbJobId)
+    /// <summary>
+    /// Records the end time once this upload has no pending files left. Later
+    /// files move the end time forward, so it ends up at the last file's finish.
+    /// </summary>
+    private async Task SetEndTimeIfFinished(int bulkUploadId)
     {
-        await Task.Delay(2000);
+        var hasPendingFiles = await _context.BulkUploadFiles
+            .AnyAsync(x => x.BulkUploadId == bulkUploadId
+                && x.Status == JobFileStatus.Pending);
 
-        var api = JobStorage.Current.GetMonitoringApi();
-
-        while (api.ProcessingCount() > 1)
-        {
-            await Task.Delay(500);
-        }
-
-        Log.Information("File Upload Process Completed");
-
-        var job = await _context.BulkUploads.FindAsync(dbJobId);
-
-        if (job == null)
+        if (hasPendingFiles)
             return;
 
-        job.EndTime = DateTime.Now;
-        await _context.SaveChangesAsync();
+        DateTime? endTime = DateTime.Now;
+
+        await _context.BulkUploads
+            .Where(x => x.Id == bulkUploadId)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.EndTime, endTime));
     }
 
     /// <summary>
@@ -817,6 +836,11 @@ public class HangfireJobs
             }
 
             await _context.SaveChangesAsync();
+
+            if (status != JobFileStatus.Pending)
+            {
+                await SetEndTimeIfFinished(dbFile.BulkUploadId);
+            }
         }
         catch (Exception ex)
         {
