@@ -10,7 +10,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using Ac.Net.Authentication;
 using Bulk_Uploader_Electron.Helpers;
-using Flurl.Http;
+using Autodesk.DataManagement;
 using System.Text.RegularExpressions;
 
 namespace mass_upload_via_s3_csharp;
@@ -305,10 +305,7 @@ public class HangfireJobs
 
         foreach (var path in paths)
         {
-            var matchingMirror = await _context.BulkUploadAutodeskMirrors
-                .FirstOrDefaultAsync(x =>
-                    x.BulkUploadId == bulkUploadId
-                    && x.RelativeFolderPath == path);
+            var matchingMirror = await FindMirrorFolder(bulkUploadId, path);
 
             if (matchingMirror != null)
             {
@@ -326,31 +323,13 @@ public class HangfireJobs
                 return;
             }
 
-            var folderName = path.Split('\\').LastOrDefault() ?? string.Empty;
-
             try
             {
-                var folder = await APSHelpers.CreateFolder(
-                    bulkUpload.ProjectId,
-                    lastMirror.FolderUrn,
-                    folderName);
-
-                var newMirrorFolder = new BulkUploadAutodeskMirror
-                {
-                    BulkUploadId = bulkUploadId,
-                    ContentsRetrieved = true,
-                    FolderName = folder.Data.Attributes.Name,
-                    FolderUrn = folder.Data.Id,
-                    FolderUrl = folder.Links.Self.Href,
-                    RelativeFolderPath = path
-                };
-
-                bulkUploadFile.AddLogs($"Created folder: {path}");
-
-                await _context.BulkUploadAutodeskMirrors.AddAsync(newMirrorFolder);
-                await _context.SaveChangesAsync();
-
-                lastMirror = newMirrorFolder;
+                lastMirror = await CreateOrFindFolder(
+                    bulkUpload,
+                    bulkUploadFile,
+                    lastMirror,
+                    path);
             }
             catch (Exception ex)
             {
@@ -359,15 +338,6 @@ public class HangfireJobs
                     bulkUploadFileId,
                     JobFileStatus.Failed,
                     $"Could not create folder {path}: {ex.Message}");
-
-                if (ex is FlurlHttpException { StatusCode: 409 })
-                {
-                    // Refresh the mirror after a conflict, then retry this job.
-                    await RetrieveNewMirrorFolders(bulkUploadId, lastMirror.Id);
-                    throw new InvalidOperationException(
-                        $"Folder already exists in Autodesk Construction Cloud: {path}. Mirror refreshed; retry the job.",
-                        ex);
-                }
 
                 throw;
             }
@@ -402,60 +372,97 @@ public class HangfireJobs
         }
     }
 
-    [Queue("process-file")]
-    public async Task CheckForUpdatedFiles(
-        int bulkUploadId,
-        int bulkUploadFileId)
+    private static bool IsConflict(Exception ex)
     {
-        var bulkUpload = await _context.BulkUploads
-            .FirstOrDefaultAsync(x => x.Id == bulkUploadId);
+        return ex is ServiceApiException apiException
+            && apiException.HttpResponseMessage?.StatusCode == HttpStatusCode.Conflict;
+    }
 
-        var bulkUploadFile = await _context.BulkUploadFiles
-            .FirstOrDefaultAsync(x => x.Id == bulkUploadFileId);
+    // Autodesk folder names are not case-sensitive.
+    private async Task<BulkUploadAutodeskMirror?> FindMirrorFolder(
+        int bulkUploadId,
+        string path)
+    {
+        var lowerPath = path.ToLowerInvariant();
 
-        if (bulkUpload == null
-            || bulkUploadFile == null
-            || bulkUpload.Id != bulkUploadFile.BulkUploadId)
+        return await _context.BulkUploadAutodeskMirrors
+            .FirstOrDefaultAsync(x =>
+                x.BulkUploadId == bulkUploadId
+                && (x.RelativeFolderPath == path
+                    || x.RelativeFolderPath.ToLower() == lowerPath));
+    }
+
+    /// <summary>
+    /// Creates a cloud folder, or uses the existing one if it was added after
+    /// the mirror was built.
+    /// </summary>
+    private async Task<BulkUploadAutodeskMirror> CreateOrFindFolder(
+        BulkUpload bulkUpload,
+        BulkUploadFile bulkUploadFile,
+        BulkUploadAutodeskMirror parent,
+        string path)
+    {
+        var folderName = path.Split('\\').LastOrDefault() ?? string.Empty;
+
+        try
         {
-            return;
-        }
+            var folder = await APSHelpers.CreateFolder(
+                bulkUpload.ProjectId,
+                parent.FolderUrn,
+                folderName);
 
+            var newMirrorFolder = new BulkUploadAutodeskMirror
+            {
+                BulkUploadId = bulkUpload.Id,
+                ContentsRetrieved = true,
+                FolderName = folder.Data.Attributes.Name,
+                FolderUrn = folder.Data.Id,
+                FolderUrl = folder.Links.Self.Href,
+                RelativeFolderPath = path
+            };
+
+            bulkUploadFile.AddLogs($"Created folder: {path}");
+
+            await _context.BulkUploadAutodeskMirrors.AddAsync(newMirrorFolder);
+            await _context.SaveChangesAsync();
+
+            return newMirrorFolder;
+        }
+        catch (Exception ex) when (IsConflict(ex))
+        {
+            await RetrieveNewMirrorFolders(bulkUpload.Id, parent.Id);
+
+            var existingFolder = await FindMirrorFolder(bulkUpload.Id, path)
+                ?? throw new InvalidOperationException(
+                    "Autodesk reports that it already exists, but it is not in the parent folder's contents.",
+                    ex);
+
+            bulkUploadFile.AddLogs($"Using existing folder: {path}");
+
+            return existingFolder;
+        }
+    }
+
+    /// <summary>
+    /// Finds a file that was added to the cloud folder after the mirror was built.
+    /// </summary>
+    private async Task<string?> FindExistingItemId(
+        BulkUpload bulkUpload,
+        BulkUploadFile bulkUploadFile)
+    {
         var token = await JointTokenManager.GetToken();
 
-        var (folders, files) = await APSHelpers.GetFolderContents(
+        var (_, files) = await APSHelpers.GetFolderContents(
             token,
             bulkUpload.ProjectId,
             bulkUploadFile.FolderUrn);
 
-        var existingFiles = await _context.BulkUploadAutodeskMirrorFiles
-            .Where(x => x.BulkUploadId == bulkUploadId)
-            .Where(x => x.FolderUrn == bulkUploadFile.FolderUrn)
-            .Select(x => x.Name)
-            .ToListAsync();
-
-        var existingFileNames = new HashSet<string>(
-            existingFiles,
-            StringComparer.OrdinalIgnoreCase);
-
-        var newFiles = files
-            .Where(x => !existingFileNames.Contains(x.Name))
-            .Select(x => new BulkUploadAutodeskMirrorFile
-            {
-                BulkUploadId = bulkUploadId,
-                FolderUrn = bulkUploadFile.FolderUrn,
-                ItemId = x.ItemId,
-                Name = x.Name
-            })
-            .ToList();
-
-        if (newFiles.Count > 0)
-        {
-            await _context.BulkUploadAutodeskMirrorFiles.AddRangeAsync(newFiles);
-            await _context.SaveChangesAsync();
-        }
-
-        BackgroundJob.Enqueue<HangfireJobs>(
-            x => x.ProcessFile(bulkUploadId, bulkUploadFileId));
+        return files
+            .FirstOrDefault(x => string.Equals(
+                x.Name,
+                bulkUploadFile.TargetFileName,
+                StringComparison.OrdinalIgnoreCase))
+            ?.ItemId;
     }
 
     [Queue("process-file")]
@@ -710,7 +717,9 @@ public class HangfireJobs
                 bulkUploadFile.ObjectId,
                 uploadKey);
 
-            if (string.IsNullOrWhiteSpace(bulkUploadFile.ItemId))
+            var isFirstVersion = string.IsNullOrWhiteSpace(bulkUploadFile.ItemId);
+
+            if (isFirstVersion)
             {
                 try
                 {
@@ -724,16 +733,25 @@ public class HangfireJobs
                     bulkUploadFile.VersionId = version.Data.Id;
                     bulkUploadFile.WebUrl = version.Links.Self.Href;
                 }
-                catch (FlurlHttpException ex) when (ex.StatusCode == 409)
+                catch (Exception ex) when (IsConflict(ex))
                 {
-                    BackgroundJob.Enqueue<HangfireJobs>(
-                        x => x.CheckForUpdatedFiles(
-                            bulkUploadId,
-                            bulkUploadFileId));
-                    return;
+                    var itemId = await FindExistingItemId(bulkUpload, bulkUploadFile);
+
+                    if (string.IsNullOrWhiteSpace(itemId))
+                    {
+                        throw new InvalidOperationException(
+                            "Autodesk reports that the file already exists, but it is not in the folder's contents.",
+                            ex);
+                    }
+
+                    // The data is already uploaded, so add it as a new version below.
+                    bulkUploadFile.ItemId = itemId;
+                    bulkUploadFile.AddLogs("File already exists; adding a new version");
+                    isFirstVersion = false;
                 }
             }
-            else
+
+            if (!isFirstVersion)
             {
                 var version = await APSHelpers.CreateNextVersion(
                     bulkUpload.ProjectId,
