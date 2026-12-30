@@ -85,6 +85,14 @@ public class BulkUploadController : ControllerBase
             .Where(x => x == JobFileStatus.Failed)
             .LongCount();
 
+        bulkUpload.TotalBytes = await DataContext.BulkUploadFiles
+            .Where(x => x.BulkUploadId == bulkUpload.Id && x.Status != JobFileStatus.DoNotUpload)
+            .SumAsync(x => x.FileSize ?? 0);
+        var uploadedBytes = await DataContext.BulkUploadFiles
+            .Where(x => x.BulkUploadId == bulkUpload.Id && x.Status == JobFileStatus.Success)
+            .SumAsync(x => x.FileSize ?? 0);
+        bulkUpload.UploadedBytes = Math.Min(bulkUpload.TotalBytes, uploadedBytes + UploadProgress.Bytes(bulkUpload.Id));
+
         return Ok(bulkUpload);
     }
     [HttpGet]
@@ -103,7 +111,8 @@ public class BulkUploadController : ControllerBase
             .Skip(skip)
             .Take(count)
             .ToListAsync();
-        
+
+
         return Ok(files);
     }
 
@@ -143,7 +152,6 @@ public class BulkUploadController : ControllerBase
             await DataContext.SaveChangesAsync();
 
             BackgroundJob.Enqueue<HangfireJobs>(x => x.BuildAutodeskMirror(bulkUploadId, autodeskMirror.Id));
-            BackgroundJob.Enqueue<HangfireJobs>(x => x.KillOnceFinished(bulkUploadId));
         }
 
         return Created("api/bulkUploads", bulkUploads);
@@ -153,12 +161,65 @@ public class BulkUploadController : ControllerBase
     [Route("api/bulkUploads/{bulkUploadId}/bulkUploadFiles")]
     public async Task<ActionResult> Post(int bulkUploadId, [FromBody] List<BulkUploadFile> bulkUploadFiles)
     {
-        foreach (var file in bulkUploadFiles)
+        var bulkUpload = await DataContext.BulkUploads.FirstOrDefaultAsync(x => x.Id == bulkUploadId);
+
+        if (bulkUpload == null) return NotFound();
+
+        var fileIds = bulkUploadFiles.Select(x => x.Id).ToList();
+        var files = await DataContext.BulkUploadFiles
+            .Where(x => x.BulkUploadId == bulkUploadId && fileIds.Contains(x.Id))
+            .ToListAsync();
+
+        if (files.Count == 0) return NotFound();
+
+        // First real upload from a dry run: time the upload, not the dry run.
+        if (!bulkUpload.UploadStarted)
         {
-            BackgroundJob.Enqueue<HangfireJobs>(x => x.CreateMissingFolder(file.BulkUploadId, file.Id));
+            bulkUpload.StartTime = DateTime.Now;
+            bulkUpload.AddLogs(BulkUpload.DryRunUploadLog);
+        }
+
+        bulkUpload.EndTime = null;
+
+        foreach (var file in files)
+        {
+            file.Status = JobFileStatus.Pending;
+            file.LastModified = DateTime.Now;
+        }
+
+        await DataContext.SaveChangesAsync();
+
+        foreach (var file in files)
+        {
+            if (string.IsNullOrWhiteSpace(file.FolderUrn))
+                BackgroundJob.Enqueue<HangfireJobs>(x => x.CreateMissingFolder(bulkUploadId, file.Id));
+            else
+                BackgroundJob.Enqueue<HangfireJobs>(x => x.ProcessFile(bulkUploadId, file.Id));
         }
 
         return Ok();
+    }
+
+    [HttpPatch]
+    [Route("api/bulkUploads/{bulkUploadId}/bulkUploadFiles/{fileId}")]
+    public async Task<ActionResult> Rename(int bulkUploadId, int fileId, [FromBody] RenameFileRequest request)
+    {
+        var file = await DataContext.BulkUploadFiles
+            .FirstOrDefaultAsync(x => x.Id == fileId && x.BulkUploadId == bulkUploadId);
+
+        if (file == null) return NotFound();
+        if (file.Status != JobFileStatus.Failed) return BadRequest("Only failed files can be renamed");
+
+        var newName = request.TargetFileName?.Trim();
+        if (string.IsNullOrWhiteSpace(newName)) return BadRequest("File name cannot be empty");
+        if (newName.IndexOfAny(new[] {'\\', '/'}) >= 0) return BadRequest("File name cannot contain slashes");
+
+        file.AddLogs($"Renamed target file from '{file.TargetFileName}' to '{newName}'");
+        file.TargetFileName = newName;
+        file.LastModified = DateTime.Now;
+        await DataContext.SaveChangesAsync();
+
+        return Ok(file);
     }
 
     [HttpDelete]
@@ -173,4 +234,9 @@ public class BulkUploadController : ControllerBase
         await DataContext.SaveChangesAsync();
         return Ok();
     }
+}
+
+public class RenameFileRequest
+{
+    public string TargetFileName { get; set; }
 }

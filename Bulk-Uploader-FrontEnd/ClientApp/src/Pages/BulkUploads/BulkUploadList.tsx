@@ -82,7 +82,7 @@ export const BulkUploadList = () => {
         },
 
         {field: 'startTime', headerName: 'Start', flex: 1, renderCell: ({value})=>(<SimpleDate date={value}/>)},
-        {field: 'endTime', headerName: 'End', flex: 1, renderCell: ({value})=>(<SimpleDate date={value}/>)}
+        {field: 'endTime', headerName: 'End', flex: 1, renderCell: ({row, value})=>(row.pendingFileCount ? <>In progress</> : <SimpleDate date={value}/>)}
     ]
 
     return <>

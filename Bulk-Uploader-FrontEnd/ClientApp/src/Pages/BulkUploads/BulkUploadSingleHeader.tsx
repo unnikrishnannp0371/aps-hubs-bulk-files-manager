@@ -4,6 +4,8 @@ import {ColoredStatusButton} from "../../Components/ColoredStatusButton.tsx";
 import IconButton from "@mui/material/IconButton";
 import SyncIcon from "@mui/icons-material/Sync";
 import {LinearProgress} from "@mui/material";
+import {SimpleDate} from "../../Components/SimpleDate.tsx";
+import {formatSize} from "../../Utilities/formatSize.ts";
 
 export const BulkUploadSingleHeader = ({bulkUpload, refresh}: { bulkUpload?: IBulkUpload, refresh?: () => void }) => {
 
@@ -55,6 +57,26 @@ export const BulkUploadSingleHeader = ({bulkUpload, refresh}: { bulkUpload?: IBu
                     </IconButton>}
                 </div>
             </div> : <LinearProgress/>}
+            {bulkUpload && (
+                <div style={{display: 'flex', gap: '0.5em'}}>
+                    <strong>{bulkUpload.uploadStarted ? 'Upload started:' : 'Dry run started:'}</strong>
+                    <SimpleDate date={String(bulkUpload.startTime ?? '')}/>
+                    <strong style={{marginLeft: '1em'}}>{bulkUpload.uploadStarted ? 'Upload ended:' : 'Dry run ended:'}</strong>
+                    {bulkUpload.pendingFileCount ? <div>In progress</div> : <SimpleDate date={String(bulkUpload.endTime ?? '')}/>}
+                </div>
+            )}
+            {bulkUpload && !!bulkUpload.totalBytes && (
+                <div style={{margin: '0.5em 0 1em'}}>
+                    <LinearProgress
+                        variant="determinate"
+                        value={Math.min(100, (bulkUpload.uploadedBytes ?? 0) / bulkUpload.totalBytes * 100)}
+                    />
+                    <small>
+                        {formatSize(bulkUpload.uploadedBytes ?? 0)} of {formatSize(bulkUpload.totalBytes)} uploaded
+                        ({Math.floor((bulkUpload.uploadedBytes ?? 0) / bulkUpload.totalBytes * 100)}%)
+                    </small>
+                </div>
+            )}
         </>
     )
 }

@@ -13,6 +13,7 @@ export interface IBulkUpload {
     useModifyPathScript: boolean;
     startTime?: Date;
     endTime?: Date;
+    uploadStarted?: boolean;
     status?: string;
     logs?: string;
     proposedFileCount?: number;
@@ -20,6 +21,8 @@ export interface IBulkUpload {
     pendingFileCount?: number;
     successFileCount?: number;
     failedFileCount?: number;
+    totalBytes?: number;
+    uploadedBytes?: number;
     files?: IBulkUploadFile[]
     autodeskMirrors?: IBulkUploadAutodeskMirror[]
 }
@@ -45,6 +48,7 @@ export interface IBulkUploadFile{
     versionId: string;
     status: string;
     logs: string;
+    fileSize?: number;
     createdOn: Date;
     lastModified: Date;
 }
