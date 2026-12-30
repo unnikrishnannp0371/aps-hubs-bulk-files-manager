@@ -14,7 +14,7 @@ public class AppSettings : IAuthParamProvider
     public string RefreshToken { get; set; } = "";
     public List<Scopes> ForgeTwoLegScope => new() { Scopes.DataRead, Scopes.DataWrite, Scopes.DataCreate, Scopes.BucketRead};
     public List<Scopes> ForgeThreeLegScope => new() { Scopes.DataRead, Scopes.DataWrite, Scopes.DataCreate, Scopes.BucketRead};
-    public string FileWorkerCount { get; set; } = "10";
+    public string FileWorkerCount { get; set; } = "25";
     public string FolderWorkerCount { get; set; } = "10";
 
     public string AccountID = "";

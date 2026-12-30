@@ -130,7 +130,7 @@ namespace Bulk_Uploader_Electron.Utilities
         }
         public static async Task<Autodesk.DataManagement.Model.Folder> CreateFolder(string projectId, string parentFolderId, string folderName)
         {
-            await Task.Delay(10000);  // What is the purpose of this 10sec delay?
+            await Task.Delay(1000);  // Short pause so a new parent folder is available before its subfolders are created
             try
             {
                 projectId = projectId.StartsWith("b.") ? projectId : $"b.{projectId}";  // Is it required?
