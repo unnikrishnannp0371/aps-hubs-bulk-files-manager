@@ -18,6 +18,8 @@ Desktop tool for bulk-uploading local folder trees into Autodesk Construction Cl
 - Upload end time is set when the upload's last file finishes, replacing the old completion job that watched the whole app
 - Files selected from a dry run can be uploaded; the start and end times then show the upload, not the dry run
 - Files and folders added to the hub after the scan are now reused (files get a new version) instead of failing with an "already exists" error
+- "Upload all proposed" button for dry runs, and ticked files stay ticked when changing pages
+- Faster uploads: up to 25 files at once (was 10) and a 1 second pause before each new cloud folder (was 10)
 - Removed the unused AutoMapper dependency (known security advisories)
 
 ## Known limitations

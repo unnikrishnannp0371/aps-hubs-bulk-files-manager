@@ -108,6 +108,7 @@ public class BulkUploadController : ControllerBase
         var files = await DataContext.BulkUploadFiles
             .Where(x => x.BulkUploadId == bulkUpload.Id)
             .Where(x => x.Status == status)
+            .OrderBy(x => x.Id)
             .Skip(skip)
             .Take(count)
             .ToListAsync();
@@ -172,6 +173,33 @@ public class BulkUploadController : ControllerBase
 
         if (files.Count == 0) return NotFound();
 
+        await QueueFiles(bulkUpload, files);
+
+        return Ok();
+    }
+
+    [HttpPost]
+    [Route("api/bulkUploads/{bulkUploadId}/bulkUploadFiles/proposed")]
+    public async Task<ActionResult> UploadProposed(int bulkUploadId)
+    {
+        var bulkUpload = await DataContext.BulkUploads.FirstOrDefaultAsync(x => x.Id == bulkUploadId);
+
+        if (bulkUpload == null) return NotFound();
+
+        var files = await DataContext.BulkUploadFiles
+            .Where(x => x.BulkUploadId == bulkUploadId && x.Status == JobFileStatus.Proposed)
+            .OrderBy(x => x.Id)
+            .ToListAsync();
+
+        if (files.Count > 0) await QueueFiles(bulkUpload, files);
+
+        return Ok();
+    }
+
+    private async Task QueueFiles(BulkUpload bulkUpload, List<BulkUploadFile> files)
+    {
+        var bulkUploadId = bulkUpload.Id;
+
         // First real upload from a dry run: time the upload, not the dry run.
         if (!bulkUpload.UploadStarted)
         {
@@ -196,8 +224,6 @@ public class BulkUploadController : ControllerBase
             else
                 BackgroundJob.Enqueue<HangfireJobs>(x => x.ProcessFile(bulkUploadId, file.Id));
         }
-
-        return Ok();
     }
 
     [HttpPatch]

@@ -1,7 +1,7 @@
 import {useParams} from "react-router";
 import {useBulkUpload} from "../../Utilities/Hooks/useBulkUpload.ts";
 import {DataGrid, GridColDef} from "@mui/x-data-grid";
-import {useMemo, useState} from "react";
+import {useEffect, useMemo, useState} from "react";
 import {IBulkUploadFile} from "../../Utilities/Hooks/useBulkUploads.ts";
 import {BulkUploadSingleHeader} from "./BulkUploadSingleHeader.tsx";
 import {SimpleDate} from "../../Components/SimpleDate.tsx";
@@ -23,6 +23,12 @@ export const BulkUploadSingleStatus = () => {
         page: 0,
     });
 
+    // Ticks are kept between pages, so clear them when switching to another list.
+    useEffect(() => {
+        setSelected([]);
+        setPaginationModel(model => ({...model, page: 0}));
+    }, [bulkUploadId, status]);
+
     const {data: rows, isLoading, refetch: refreshStatus} = useBulkUploadStatus(
         {bulkUploadId, status, count: paginationModel.pageSize, skip: paginationModel.page * paginationModel.pageSize});
     // const rows = useMemo(() => {
@@ -40,13 +46,31 @@ export const BulkUploadSingleStatus = () => {
                 bulkUploadId: bulkUpload.id,
                 files
             }, {
-                onSuccess: () => {
-                    setSelected([]);
-                    refreshStatus();
-                },
+                onSuccess: onFilesQueued,
                 onError: () => window.alert("Could not retry the selected files")
             })
         }
+    }
+
+    function uploadAllProposed(){
+        if(!bulkUpload) return;
+        const confirmation = window.confirm(`Are you sure you want to upload all ${rowCount} proposed files?`);
+
+        if(confirmation){
+            filesMutation.mutate({
+                command: 'uploadProposed',
+                bulkUploadId: bulkUpload.id
+            }, {
+                onSuccess: onFilesQueued,
+                onError: () => window.alert("Could not upload the proposed files")
+            })
+        }
+    }
+
+    function onFilesQueued(){
+        setSelected([]);
+        setPaginationModel(model => ({...model, page: 0}));
+        refreshStatus();
     }
 
     const columns: GridColDef<IBulkUploadFile>[] = [
@@ -84,7 +108,9 @@ export const BulkUploadSingleStatus = () => {
             <BulkUploadSingleHeader bulkUpload={bulkUpload} refresh={()=>{refresh(); refreshStatus(); }}/>
 
             <div style={{display: 'flex', gap: '1em', alignItems: 'center'}}>
-                <Button disabled={!selected.length} onClick={()=>restartFiles()} variant={'contained'} color={'success'}>Retry selected files</Button>
+                <Button disabled={!selected.length || filesMutation.isLoading} onClick={()=>restartFiles()} variant={'contained'} color={'success'}>Retry selected files</Button>
+                {status === 'Proposed' && rowCount > 0 &&
+                    <Button disabled={filesMutation.isLoading} onClick={()=>uploadAllProposed()} variant={'contained'}>Upload all proposed ({rowCount})</Button>}
                 <h3>{status}</h3>
             </div>
             <div>
@@ -106,6 +132,7 @@ export const BulkUploadSingleStatus = () => {
                     }}
                     onProcessRowUpdateError={error => window.alert(error?.response?.data ?? error?.message ?? "Could not rename the file")}
                     checkboxSelection={true}
+                    keepNonExistentRowsSelected={true}
                     rowSelectionModel={selected}
                     onRowSelectionModelChange={rowSelectionModel=>setSelected(rowSelectionModel as number[])}
 
